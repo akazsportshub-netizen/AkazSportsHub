@@ -6,6 +6,7 @@ import '../l10n/app_strings.dart';
 import '../util/format.dart';
 import '../widgets.dart';
 import 'academy_manager.dart';
+import 'shop_manager.dart';
 
 const List<String> _sports = ['FOOTBALL', 'PADEL', 'BADMINTON', 'BASKETBALL', 'VOLLEYBALL', 'TENNIS', 'CRICKET'];
 final RegExp _clock = RegExp(r'^([01]\d|2[0-3]):[0-5]\d$');
@@ -51,7 +52,7 @@ class _ManagerScreenState extends State<ManagerScreen> {
             Expanded(
               child: DefaultTabController(
                 key: ValueKey(venue.id),
-                length: 5,
+                length: 6,
                 child: Column(
                   children: [
                     TabBar(
@@ -62,6 +63,7 @@ class _ManagerScreenState extends State<ManagerScreen> {
                         Tab(text: context.t('mgr_blocks')),
                         Tab(text: context.t('mgr_earnings')),
                         Tab(text: context.t('acad_title')),
+                        Tab(text: context.t('shop_title')),
                       ],
                     ),
                     Expanded(
@@ -72,6 +74,7 @@ class _ManagerScreenState extends State<ManagerScreen> {
                           _BlocksTab(api: widget.api, venue: venue),
                           _EarningsTab(api: widget.api, venue: venue),
                           AcademyTab(api: widget.api, venue: venue),
+                          ShopTab(api: widget.api, venue: venue),
                         ],
                       ),
                     ),

@@ -9,6 +9,7 @@ import 'manager_screen.dart';
 import 'my_bookings_screen.dart';
 import 'rating_screen.dart';
 import 'referee_screen.dart';
+import 'shop_screen.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key, required this.session});
@@ -74,6 +75,11 @@ class _HomeScreenState extends State<HomeScreen> {
       appBar: AppBar(
         title: Text(titles[_tab]),
         actions: [
+          IconButton(
+            tooltip: context.t('shop_title'),
+            icon: const Icon(Icons.shopping_bag_outlined),
+            onPressed: () => Navigator.push(context, MaterialPageRoute<void>(builder: (_) => ShopScreen(api: api))),
+          ),
           IconButton(
             tooltip: context.t('acad_title'),
             icon: const Icon(Icons.school_outlined),

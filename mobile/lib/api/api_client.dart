@@ -7,6 +7,7 @@ import 'academy_models.dart';
 import 'manager_models.dart';
 import 'models.dart';
 import 'rating_models.dart';
+import 'shop_models.dart';
 
 /// An error the app can show. [code] is the API's stable error code (SLOT_TAKEN,
 /// HOLD_EXPIRED, …) when there is one; [message] is always readable as it is.
@@ -357,6 +358,58 @@ class ApiClient {
 
   Future<void> waiveAcademyInvoice(String invoiceId) async {
     await _send('POST', '/manager/academy/invoices/$invoiceId/waive', body: {});
+  }
+
+  // ---- gear shop -----------------------------------------------------------
+
+  Future<List<Product>> shopProducts({String? venueId, String? search}) async => asMapList(await _send('GET', '/shop/products',
+          query: {if (venueId != null) 'venue_id': venueId, if (search != null && search.isNotEmpty) 'q': search}))
+      .map(Product.fromJson)
+      .toList();
+
+  /// Returns the new order's id. Stock is held for the order until it is paid or the payment window ends.
+  Future<String> placeOrder(String venueId, Map<String, int> quantityByProduct) async => asString(asMap(await _send('POST', '/shop/orders', body: {
+        'venue_id': venueId,
+        'items': [for (final e in quantityByProduct.entries) {'product_id': e.key, 'quantity': e.value}],
+      }))['id']);
+
+  Future<List<ShopOrder>> myOrders() async => asMapList(await _send('GET', '/shop/orders')).map(ShopOrder.fromJson).toList();
+
+  Future<ShopOrder> myOrder(String orderId) async => ShopOrder.fromJson(asMap(await _send('GET', '/shop/orders/$orderId')));
+
+  Future<void> cancelMyOrder(String orderId) async {
+    await _send('POST', '/shop/orders/$orderId/cancel', body: {});
+  }
+
+  /// Test-mode payment. Only works while the server runs with PAYMENT_PROVIDER=mock.
+  Future<void> payOrderInTestMode(String orderId) async {
+    await _send('POST', '/dev/shop/orders/$orderId/pay', body: {});
+  }
+
+  Future<List<Product>> managerProducts(String venueId) async =>
+      asMapList(await _send('GET', '/manager/venues/$venueId/shop/products')).map(Product.fromJson).toList();
+
+  Future<void> createProduct(String venueId, Map<String, Object?> fields) async {
+    await _send('POST', '/manager/venues/$venueId/shop/products', body: fields);
+  }
+
+  Future<void> updateProduct(String productId, Map<String, Object?> fields) async {
+    await _send('PATCH', '/manager/shop/products/$productId', body: fields);
+  }
+
+  Future<List<ShopOrder>> managerOrders(String venueId) async =>
+      asMapList(await _send('GET', '/manager/venues/$venueId/shop/orders')).map(ShopOrder.fromJson).toList();
+
+  Future<void> markOrderReady(String orderId) async {
+    await _send('POST', '/manager/shop/orders/$orderId/ready', body: {});
+  }
+
+  Future<void> collectOrder(String orderId, String code) async {
+    await _send('POST', '/manager/shop/orders/$orderId/collect', body: {'code': code});
+  }
+
+  Future<void> managerCancelOrder(String orderId, {String? reason}) async {
+    await _send('POST', '/manager/shop/orders/$orderId/cancel', body: {if (reason != null && reason.isNotEmpty) 'reason': reason});
   }
 
   // ---- venue manager -------------------------------------------------------
