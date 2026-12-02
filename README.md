@@ -102,6 +102,9 @@ All routes are under `/v1` and need `Authorization: Bearer <token>` unless marke
 | `GET/POST /academy/children` | any user | The caller's child profiles |
 | `GET /academy/enrolments`, `GET /academy/enrolments/:id`, `POST /academy/enrolments/:id/leave` | any user | Their groups, attendance and fees |
 | `/manager/venues/:id/academy/groups`, `/manager/academy/...` | `VENUE_MANAGER` | Groups, roster, weekly sessions, attendance, monthly fees (record cash/bank payment or waive) |
+| `GET /shop/products`, `POST /shop/orders`, `GET /shop/orders[/:id]`, `POST /shop/orders/:id/cancel` | any user | Browse venue gear, order (stock is held 15 minutes for payment), follow and cancel orders |
+| `/manager/venues/:id/shop/...`, `/manager/shop/...` | `VENUE_MANAGER` | Products and stock, orders; mark ready, hand over with the customer's 6-digit pickup code, cancel |
+| `POST /dev/shop/orders/:id/pay` | dev only | Marks an order paid while `PAYMENT_PROVIDER=mock` (real card payment for orders comes next) |
 | `GET /referee/bookings?court_id=` | referee, venue manager, admin | Confirmed bookings around now with no match yet (to start a rated match from) |
 | `POST /matches/:id/teams/auto`, `PUT /matches/:id/teams`, `GET /matches/:id/teams` | referee, venue manager, admin (GET also players in the match) | Split the booking's paid players into balanced teams, move players, read the teams. Only before kickoff |
 | `GET /matches/:id` | any user | Match, events, active sin bins |
