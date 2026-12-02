@@ -1,6 +1,6 @@
 import { CurrencyCode, minorToMajorString } from '../common/money';
 
-export type MessageKind = 'SHARE_INVITE' | 'RINGER_INVITE' | 'RINGER_JOINED' | 'SHARE_REFUND';
+export type MessageKind = 'SHARE_INVITE' | 'RINGER_INVITE' | 'RINGER_JOINED' | 'SHARE_REFUND' | 'ORDER_READY' | 'ACADEMY_FEE';
 export type Locale = 'en' | 'ar';
 export const LOCALES: readonly Locale[] = ['en', 'ar'];
 
@@ -21,6 +21,11 @@ export interface MessageVars {
   amountMinor?: number;
   currency?: CurrencyCode;
   holdMinutes?: number;
+  /** Shop pickup code. */
+  code?: string;
+  /** Academy group name and the month a fee is for, e.g. 2026-12. */
+  group?: string;
+  month?: string;
 }
 
 const SPORT_NAMES: Record<Locale, Record<string, string>> = {
@@ -83,6 +88,10 @@ export function renderMessage(kind: MessageKind, vars: MessageVars, locale: Loca
         return `AKAZ: انضم ${vars.who ?? 'لاعب'} إلى مباراتك في ${place}، ${when}. ستنخفض حصة كل لاعب ويتم رد الفرق تلقائيًا.`;
       case 'SHARE_REFUND':
         return `AKAZ: انضم لاعب إلى مباراتك في ${place}، ${when}، لذلك انخفضت حصتك. سيتم رد ${money(vars)} إليك.`;
+      case 'ORDER_READY':
+        return `AKAZ: طلبك جاهز للاستلام من ${vars.venue ?? 'الملعب'}. رمز الاستلام: ${vars.code ?? ''}.`;
+      case 'ACADEMY_FEE':
+        return `AKAZ: رسوم الأكاديمية لشهر ${vars.month ?? ''} (${vars.group ?? ''}) مستحقة: ${money(vars)}. يمكنك الدفع لدى ${vars.venue ?? 'الملعب'}.`;
     }
   }
 
@@ -101,5 +110,14 @@ export function renderMessage(kind: MessageKind, vars: MessageVars, locale: Loca
       return `AKAZ: ${vars.who ?? 'A player'} joined your game at ${place}, ${when}. Everyone's share will drop and refunds are sent automatically.`;
     case 'SHARE_REFUND':
       return `AKAZ: someone joined your game at ${place}, ${when}, so your share is lower. ${money(vars)} is being refunded to you.`;
+    case 'ORDER_READY':
+      return `AKAZ: your order is ready to collect at ${vars.venue ?? 'the venue'}. Pickup code: ${vars.code ?? ''}.`;
+    case 'ACADEMY_FEE':
+      return `AKAZ: the ${vars.month ?? ''} academy fee for ${vars.group ?? 'your group'} is due: ${money(vars)}. You can pay at ${vars.venue ?? 'the venue'}.`;
   }
+}
+
+/** A push notification's text: the same words as the SMS without its "AKAZ: " lead-in, which the title carries. */
+export function renderPush(kind: MessageKind, vars: MessageVars, locale: Locale = 'en'): { title: string; body: string } {
+  return { title: 'AKAZ', body: renderMessage(kind, vars, locale).replace(/^AKAZ: /, '') };
 }

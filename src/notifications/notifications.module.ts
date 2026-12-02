@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { EMAIL_SENDER, LogEmailSender, ResendEmailSender, resendSettingsFromEnv } from './email';
 import { LogMessenger, MESSENGER } from './messenger';
+import { FcmPushSender, fcmSettingsFromEnv, LogPushSender, PUSH_SENDER } from './push';
 import { NotificationsService } from './notifications.service';
 import { UnifonicMessenger, unifonicSettingsFromEnv } from './unifonic';
 
@@ -14,6 +15,14 @@ import { UnifonicMessenger, unifonicSettingsFromEnv } from './unifonic';
       useFactory: () => {
         const unifonic = unifonicSettingsFromEnv(process.env);
         return unifonic ? new UnifonicMessenger(unifonic) : new LogMessenger();
+      },
+    },
+    {
+      provide: PUSH_SENDER,
+      // Firebase when its service account is present; otherwise the log-only sender, which refuses in production.
+      useFactory: () => {
+        const fcm = fcmSettingsFromEnv(process.env);
+        return fcm ? new FcmPushSender(fcm) : new LogPushSender();
       },
     },
     {

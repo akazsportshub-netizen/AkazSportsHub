@@ -5,6 +5,8 @@ import { apiError, errorMessage } from '../common/api-error';
 import { platformFeeMinor } from '../common/money';
 import { APP_CONFIG, AppConfig } from '../config/app-config';
 import { DatabaseService, PG_UNIQUE_VIOLATION, pgErrorCode, Queryable } from '../database/database.service';
+import { queuePushes } from '../notifications/outbox';
+import { toLocale } from '../notifications/templates';
 import { OrderPaymentsService } from './order-payments.service';
 import { BrowseProductsDto, CreateProductDto, OrdersQueryDto, PlaceOrderDto, UpdateProductDto } from './dto/shop.dto';
 import { mergeCart, orderTotal, OrderStatus, PAYMENT_WINDOW_MINUTES, pickupCode } from './shop';
@@ -131,11 +133,20 @@ export class ShopService implements OnApplicationBootstrap, OnApplicationShutdow
 
   /** Moves an order the manager's venue owns from one of `from` to `to`. */
   private async managerMove(orderId: string, from: OrderStatus[], to: OrderStatus, user: AuthUser, extra = '', params: unknown[] = []) {
-    const rows = await this.db.query<{ id: string }>(/* sql */ `
-      UPDATE orders o SET status = $3, ${to === 'READY' ? 'ready_at = now()' : 'collected_at = now()'} ${extra}
-        FROM venues v
-       WHERE o.id = $1 AND v.id = o.venue_id AND v.manager_user_id = $2 AND o.status = ANY($4::text[]) RETURNING o.id`,
-      [orderId, user.id, to, from, ...params]);
+    const rows = await this.db.tx(async (q) => {
+      const moved = await q.query<{ id: string }>(/* sql */ `
+        UPDATE orders o SET status = $3, ${to === 'READY' ? 'ready_at = now()' : 'collected_at = now()'} ${extra}
+          FROM venues v
+         WHERE o.id = $1 AND v.id = o.venue_id AND v.manager_user_id = $2 AND o.status = ANY($4::text[]) RETURNING o.id`,
+        [orderId, user.id, to, from, ...params]);
+      if (moved.length > 0 && to === 'READY') {
+        const [who] = await q.query<{ user_id: string; locale: string; venue: string; pickup_code: string }>(/* sql */ `
+          SELECT o.user_id, u.locale, v.name AS venue, o.pickup_code
+            FROM orders o JOIN users u ON u.id = o.user_id JOIN venues v ON v.id = o.venue_id WHERE o.id = $1`, [orderId]);
+        if (who) await queuePushes(q, [{ userId: who.user_id, kind: 'ORDER_READY', vars: { venue: who.venue, code: who.pickup_code }, locale: toLocale(who.locale) }]);
+      }
+      return moved;
+    });
     if (rows.length > 0) return { id: rows[0].id, status: to };
     const [found] = await this.db.query<{ status: OrderStatus }>(/* sql */ `
       SELECT o.status FROM orders o JOIN venues v ON v.id = o.venue_id WHERE o.id = $1 AND v.manager_user_id = $2`, [orderId, user.id]);

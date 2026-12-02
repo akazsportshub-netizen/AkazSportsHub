@@ -1,16 +1,20 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { errorMessage } from '../common/api-error';
-import { DatabaseService } from '../database/database.service';
+import { DatabaseService, Queryable } from '../database/database.service';
 import { MESSENGER, Messenger } from './messenger';
+import { PUSH_SENDER, PushSender } from './push';
 
 const MAX_ATTEMPTS = 5;
 const BATCH = 50;
 
 interface DueRow {
   id: string;
-  to_phone: string;
+  user_id: string;
+  to_phone: string | null;
+  title: string | null;
+  kind: string;
   body: string;
-  channel: 'WHATSAPP' | 'SMS';
+  channel: 'WHATSAPP' | 'SMS' | 'PUSH';
   attempts: number;
   opted_out: boolean;
 }
@@ -22,6 +26,7 @@ export class NotificationsService {
   constructor(
     private readonly db: DatabaseService,
     @Inject(MESSENGER) private readonly messenger: Messenger,
+    @Inject(PUSH_SENDER) private readonly pushSender: PushSender,
   ) {}
 
   /**
@@ -33,7 +38,7 @@ export class NotificationsService {
     await this.db.tx(async (q) => {
       const due = await q.query<DueRow>(
         /* sql */ `
-        SELECT o.id, o.to_phone, o.body, o.channel, o.attempts, u.notify_opt_out AS opted_out
+        SELECT o.id, o.user_id, o.to_phone, o.title, o.kind, o.body, o.channel, o.attempts, u.notify_opt_out AS opted_out
           FROM notifications_outbox o
           JOIN users u ON u.id = o.user_id
          WHERE o.status = 'PENDING' AND o.send_after <= now()
@@ -48,7 +53,12 @@ export class NotificationsService {
           continue;
         }
         try {
-          const { providerMessageId } = await this.messenger.send(row.to_phone, row.body, row.channel);
+          const providerMessageId = row.channel === 'PUSH' ? await this.sendPush(q, row) : (await this.messenger.send(row.to_phone as string, row.body, row.channel)).providerMessageId;
+          if (providerMessageId === 'NO_DEVICES') {
+            await q.query(/* sql */ `UPDATE notifications_outbox SET status = 'SKIPPED' WHERE id = $1`, [row.id]);
+            result.skipped += 1;
+            continue;
+          }
           await q.query(
             /* sql */ `
             UPDATE notifications_outbox
@@ -74,5 +84,27 @@ export class NotificationsService {
       }
     });
     return result;
+  }
+
+  /**
+   * Sends one push to every phone the person has. A phone Firebase no longer knows is forgotten.
+   * Succeeds when at least one phone took it; throws (so the message is retried) when every phone failed.
+   */
+  private async sendPush(q: Queryable, row: DueRow): Promise<string> {
+    const devices = await q.query<{ id: string; token: string }>(/* sql */ `SELECT id, token FROM device_tokens WHERE user_id = $1`, [row.user_id]);
+    if (devices.length === 0) return 'NO_DEVICES';
+    let delivered = 0;
+    let lastError: unknown = null;
+    for (const device of devices) {
+      try {
+        const outcome = await this.pushSender.send(device.token, row.title ?? 'AKAZ', row.body, { kind: row.kind });
+        if (outcome === 'SENT') delivered += 1;
+        else await q.query(/* sql */ `DELETE FROM device_tokens WHERE id = $1`, [device.id]);
+      } catch (error) {
+        lastError = error;
+      }
+    }
+    if (delivered === 0 && lastError) throw lastError;
+    return `push:${delivered}`;
   }
 }

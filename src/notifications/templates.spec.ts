@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { MessageKind, MessageVars, formatWhen, renderMessage, toLocale } from './templates';
+import { MessageKind, MessageVars, formatWhen, renderMessage, renderPush, toLocale } from './templates';
 
 const vars: MessageVars = {
   who: 'Omar',
@@ -12,8 +12,11 @@ const vars: MessageVars = {
   currency: 'QAR',
   holdMinutes: 15,
   sport: 'PADEL',
+  code: '482913',
+  group: 'U12 Football',
+  month: '2026-12',
 };
-const KINDS: MessageKind[] = ['SHARE_INVITE', 'RINGER_INVITE', 'RINGER_JOINED', 'SHARE_REFUND'];
+const KINDS: MessageKind[] = ['SHARE_INVITE', 'RINGER_INVITE', 'RINGER_JOINED', 'SHARE_REFUND', 'ORDER_READY', 'ACADEMY_FEE'];
 
 describe('renderMessage (English)', () => {
   it('tells a friend who added them, where, when and what to pay', () => {
@@ -37,8 +40,9 @@ describe('renderMessage (Arabic)', () => {
     for (const kind of KINDS) {
       const text = renderMessage(kind, vars, 'ar');
       assert.match(text, /[؀-ۿ]/, kind);
-      assert.ok(text.includes('QAR 83.33') || kind === 'RINGER_JOINED', kind);
-      assert.ok(text.includes('Court 1'), kind);
+      const booking = kind !== 'ORDER_READY' && kind !== 'ACADEMY_FEE';
+      assert.ok(text.includes('QAR 83.33') || kind === 'RINGER_JOINED' || kind === 'ORDER_READY', kind);
+      assert.ok(text.includes('Court 1') || !booking, kind);
     }
   });
 
@@ -73,5 +77,22 @@ describe('toLocale', () => {
     assert.equal(toLocale('ar'), 'ar');
     assert.equal(toLocale('fr'), 'en');
     assert.equal(toLocale(undefined), 'en');
+  });
+});
+
+describe('shop and academy messages', () => {
+  it('give the pickup code and the fee in both languages', () => {
+    assert.ok(renderMessage('ORDER_READY', vars).includes('482913'));
+    assert.ok(renderMessage('ORDER_READY', vars, 'ar').includes('482913'));
+    const fee = renderMessage('ACADEMY_FEE', vars);
+    for (const part of ['2026-12', 'U12 Football', 'QAR 83.33']) assert.ok(fee.includes(part), part);
+  });
+});
+
+describe('renderPush', () => {
+  it('drops the SMS lead-in and carries the brand in the title', () => {
+    const push = renderPush('ORDER_READY', vars);
+    assert.equal(push.title, 'AKAZ');
+    assert.ok(!push.body.startsWith('AKAZ') && push.body.includes('482913'));
   });
 });

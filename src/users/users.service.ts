@@ -46,4 +46,23 @@ export class UsersService {
     if (!user) throw new NotFoundException(apiError('USER_NOT_FOUND', 'No AKAZ player uses that number.'));
     return user;
   }
+
+  /**
+   * Remembers a phone for push. A token belongs to one phone, so if it was registered to someone else
+   * (a shared phone, a new sign-in) it moves to the person now signed in.
+   */
+  async registerDevice(userId: string, token: string, platform: string) {
+    await this.db.query(
+      /* sql */ `
+      INSERT INTO device_tokens (user_id, token, platform) VALUES ($1, $2, $3)
+      ON CONFLICT (token) DO UPDATE SET user_id = EXCLUDED.user_id, platform = EXCLUDED.platform, last_seen_at = now()`,
+      [userId, token, platform],
+    );
+    return { registered: true };
+  }
+
+  async unregisterDevice(userId: string, token: string) {
+    await this.db.query(/* sql */ `DELETE FROM device_tokens WHERE user_id = $1 AND token = $2`, [userId, token]);
+    return { registered: false };
+  }
 }

@@ -1,6 +1,8 @@
 import { ConflictException, ForbiddenException, Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { AuthUser } from '../auth/auth.types';
 import { apiError } from '../common/api-error';
+import { queuePushes } from '../notifications/outbox';
+import { toLocale } from '../notifications/templates';
 import { DatabaseService, PG_UNIQUE_VIOLATION, pgErrorCode, Queryable } from '../database/database.service';
 import { addDays, attendanceProblem, AttendanceStatus, monthStart, sessionDates, summarizeAttendance } from './academy';
 import {
@@ -20,8 +22,8 @@ export class AcademyService {
   // ---- ownership ---------------------------------------------------------------
 
   private async ownVenue(q: Queryable, venueId: string, user: AuthUser) {
-    const [venue] = await q.query<{ id: string; timezone: string; currency: string }>(
-      /* sql */ `SELECT id, timezone, currency FROM venues WHERE id = $1 AND manager_user_id = $2`, [venueId, user.id]);
+    const [venue] = await q.query<{ id: string; name: string; timezone: string; currency: string }>(
+      /* sql */ `SELECT id, name, timezone, currency FROM venues WHERE id = $1 AND manager_user_id = $2`, [venueId, user.id]);
     if (!venue) throw new NotFoundException(apiError('VENUE_NOT_FOUND', 'Venue not found'));
     return venue;
   }
@@ -193,13 +195,26 @@ export class AcademyService {
     const venue = await this.ownVenue(this.db, venueId, user);
     const period = monthStart(month);
     if (!period) throw new UnprocessableEntityException(apiError('INVALID_MONTH', 'month must look like 2026-12'));
-    const created = await this.db.query<{ id: string }>(/* sql */ `
-      INSERT INTO academy_invoices (enrolment_id, period, amount_minor, currency)
-      SELECT e.id, $2::date, g.monthly_fee_minor, $3
-        FROM academy_enrolments e JOIN academy_groups g ON g.id = e.group_id
-       WHERE g.venue_id = $1 AND e.status = 'ACTIVE' AND g.monthly_fee_minor > 0 AND e.started_on < ($2::date + interval '1 month')
-      ON CONFLICT (enrolment_id, period) DO NOTHING
-      RETURNING id`, [venueId, period, venue.currency]);
+    const created = await this.db.tx(async (q) => {
+      const rows = await q.query<{ id: string }>(/* sql */ `
+        INSERT INTO academy_invoices (enrolment_id, period, amount_minor, currency)
+        SELECT e.id, $2::date, g.monthly_fee_minor, $3
+          FROM academy_enrolments e JOIN academy_groups g ON g.id = e.group_id
+         WHERE g.venue_id = $1 AND e.status = 'ACTIVE' AND g.monthly_fee_minor > 0 AND e.started_on < ($2::date + interval '1 month')
+        ON CONFLICT (enrolment_id, period) DO NOTHING
+        RETURNING id`, [venueId, period, venue.currency]);
+      if (rows.length > 0) {
+        const fees = await q.query<{ user_id: string; locale: string; group_name: string; amount_minor: number; currency: string }>(/* sql */ `
+          SELECT e.user_id, u.locale, g.name AS group_name, i.amount_minor, i.currency
+            FROM academy_invoices i JOIN academy_enrolments e ON e.id = i.enrolment_id JOIN academy_groups g ON g.id = e.group_id
+            JOIN users u ON u.id = e.user_id WHERE i.id = ANY($1::uuid[])`, [rows.map((r) => r.id)]);
+        await queuePushes(q, fees.map((f) => ({
+          userId: f.user_id, kind: 'ACADEMY_FEE' as const, locale: toLocale(f.locale),
+          vars: { group: f.group_name, month, amountMinor: f.amount_minor, currency: f.currency as 'QAR', venue: venue.name },
+        })));
+      }
+      return rows;
+    });
     return { created: created.length };
   }
 
