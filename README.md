@@ -4,8 +4,8 @@ This repository holds two things:
 
 | Path | What it is | Status |
 | --- | --- | --- |
-| `src/`, `db/`, `scripts/`, `integration-tests/`, `nginx/`, `.github/`, `Dockerfile`, `docker-compose*.yml` | **Platform API** — the NestJS backend core of the AKAZ Sports Hub super-app (court discovery, split-pay bookings, payment webhooks, referee match sync, ringer recruitment) | New, described below |
-| `mobile/` | **Player app** (Flutter) — find a court, hold a slot, pay, manage bookings, answer ringer invites | New, first version — see `mobile/README.md` |
+| `src/`, `db/`, `scripts/`, `integration-tests/`, `nginx/`, `.github/`, `Dockerfile`, `docker-compose*.yml` | **Platform API** — the NestJS backend of the AKAZ Sports Hub super-app: court discovery, split-pay bookings, sign-in, payments, referee matches and skill ratings, ringers, venue manager console, academy, gear shop | Working, described below |
+| `mobile/` | **App** (Flutter, English and Arabic) — for players, parents, venue managers and referees | Working — see `mobile/README.md` |
 | `backend/`, `frontend/` | The existing B2B wholesale catalogue (FastAPI + MongoDB + React) | Unchanged |
 
 The two are independent: they share no code, database or port.
@@ -25,10 +25,16 @@ A modular monolith (NestJS 10, TypeScript) on PostgreSQL 16 + PostGIS and Redis 
 | Payments | `src/payments` | Payment attempts, escrow state machine, capture / void / refund, Tap and Checkout.com clients, a mock provider for local work |
 | Webhooks | `src/webhooks` | Tap (`hashstring`) and Checkout.com (`Cko-Signature`) HMAC verification, idempotent processing |
 | Matches | `src/matches` | Offline-first referee event batch sync, live score, 2-minute White Card sin-bin timers |
-| Ringers | `src/ringers` | Substitute-player requests and invitations |
+| Ringers | `src/ringers` | Substitute-player requests, invitations, and payment of a ringer's share |
+| Ratings | `src/ratings` | Elo skill rating from referee-recorded matches, balanced teams from a booking's paid players |
+| Manager | `src/manager` | Venue manager console: bookings, courts and prices, closures, earnings |
+| Academy | `src/academy` | Training groups, enrolment of children or adults, weekly sessions, attendance, monthly fees |
+| Shop | `src/shop` | Gear sold by each venue: stock, orders, card payment, pickup code, refunds |
+| Notifications | `src/notifications` | Outbox of messages (SMS through Unifonic, email through Resend; written to the log in development) |
+| Users | `src/users` | Home area, language, finding a friend by phone |
 | Queues | `src/queues` | Redis connection, distributed lock, BullMQ producers |
 | Workers | `src/workers` | Hold expiry (TTL), payment settlement, ringer recruitment, once-a-minute safety sweep |
-| Auth | `src/auth` | JWT access-token guard and role guard (`PLAYER`, `PARENT`, `VENUE_MANAGER`, `REFEREE`, `ADMIN`) |
+| Auth | `src/auth` | Sign-in by phone code or email code, access tokens (1 hour) and refresh tokens (60 days, rotated), role guard (`PLAYER`, `PARENT`, `VENUE_MANAGER`, `REFEREE`, `ADMIN`) |
 
 ### How a split-pay booking works
 
@@ -43,13 +49,34 @@ Double-booking is prevented in the database itself: `bookings` carries an `EXCLU
 
 No provider call runs inside a database transaction. Each capture, void or refund is claimed first (`… → *_PENDING`) and settled afterwards, and a sweep that runs every minute re-queues anything whose job was lost and flags provider actions that were never confirmed (`payment_attempts.needs_review`).
 
+### Other areas in brief
+
+- **Sign-in.** A code is sent by SMS or email, checked, and exchanged for an access token and a refresh token. Codes are stored hashed, expire after 5 minutes, allow 5 tries and are rate limited. With no SMS or email provider configured the code is written to the API log (`docker compose logs api --tail 30`); the process refuses to do that in production.
+- **Ratings.** When a referee ends a match, each player's Elo rating moves once. Before kickoff the referee can split a booking's paid players into balanced teams.
+- **Academy.** A venue creates a group (day, time, monthly fee, places). Sessions appear weekly. Parents enrol a child, the venue marks attendance and creates each month's fees, then records them paid (cash or bank) or waived. Online payment of fees is not built.
+- **Gear shop.** A customer orders from one venue. Stock is held for 15 minutes while they pay by card, then they show a 6-digit pickup code at the venue. A paid order that is cancelled is refunded automatically. Order payments are kept apart from booking escrow; a once-a-minute sweep resends refunds that were never sent.
+
 ### Run it locally
 
+You need Docker Desktop, and Flutter for the app.
+
 ```bash
-cp .env.example .env          # set JWT_SECRET and POSTGRES_PASSWORD
-docker compose up --build     # Postgres + PostGIS, Redis, migrations, API on http://localhost:3000
+cp .env.example .env          # set JWT_SECRET and POSTGRES_PASSWORD (on Windows: copy .env.example .env)
+docker compose up --build -d  # Postgres + PostGIS, Redis, migrations, API on http://localhost:3000
 curl http://localhost:3000/v1/health
 ```
+
+The `migrate` service applies every new file in `db/migrations` each time you run `docker compose up`, so after pulling new code just run `docker compose up --build -d` again.
+
+Then the app, from the `mobile` folder (not the repository root):
+
+```bash
+cd mobile
+flutter pub get
+flutter run -d windows --dart-define=API_BASE_URL=http://localhost:3000
+```
+
+Set `DEV_LOGIN=true` in `.env` to sign in as any seeded demo user without a code. Email sign-in codes appear in the API log.
 
 `package-lock.json` is committed, so the Dockerfile and CI both use the reproducible `npm ci`.
 
@@ -89,7 +116,10 @@ All routes are under `/v1` and need `Authorization: Bearer <token>` unless marke
 | `POST /bookings/:id/ringer-requests` | organizer | Ask for N extra players |
 | `GET /ringer-invites/mine` | any user | Invitations received |
 | `POST /ringer-invites/:id/respond` | invited player | Accept or decline; first to accept get the places |
+| `POST /auth/otp/request`, `POST /auth/otp/verify` | public | Sign in with a code sent by SMS |
 | `POST /auth/email/request`, `POST /auth/email/verify` | public | Sign in with a code sent by email. A new address also sends `full_name` and `country` |
+| `POST /auth/refresh`, `POST /auth/logout` | public (needs the refresh token) | Swap a refresh token for new tokens; end the session |
+| `PATCH /users/me/location`, `PATCH /users/me/language`, `GET /users/lookup?phone=` | any user | Home area, language, find a friend by phone |
 | `GET /manager/venues` | venue manager | Venues the caller manages |
 | `GET /manager/venues/:id/bookings` | venue manager (own venue) | Bookings with who booked and how many have paid (default: today + 14 days) |
 | `GET/POST /manager/venues/:id/courts`, `PATCH /manager/courts/:id` | venue manager (own venue) | List, add and edit courts, prices, hours. Hours, slot length and switching off are refused while bookings exist |
@@ -128,12 +158,12 @@ Amounts are integers in minor units everywhere (`25000` = QAR 250.00, `30000` = 
 ### Tests
 
 ```bash
-npm test                      # 72 unit tests: split maths, money, webhook signatures, sin-bin timing, config
+npm test                      # unit tests (186 at last count): split maths, money, webhook signatures, ratings, academy and shop rules, config
 npm run db:check              # schema guarantees, straight in SQL (rolls back)
-npm run test:integration      # 43 end-to-end flows through the real services against a *_test database
+npm run test:integration      # end-to-end booking and payment flows through the real services against a *_test database
 ```
 
-The integration suite covers the full payment lifecycle (pay, confirm, capture, expire, cancel, refund, double payment, late payment, provider outage, amount mismatch), simultaneous requests for one slot, the referee sync and ringer recruitment. It replaces Redis and the payment providers with in-memory stand-ins and needs a migrated database whose name ends in `_test`.
+The integration suite covers the booking payment lifecycle (pay, confirm, capture, expire, cancel, refund, double payment, late payment, provider outage, amount mismatch), simultaneous requests for one slot, the referee sync and ringer recruitment. It replaces Redis and the payment providers with in-memory stand-ins and needs a migrated database whose name ends in `_test`.
 
 ### Configuration
 
@@ -149,7 +179,7 @@ See `.env.example`. The process refuses to start with a missing or invalid setti
 
 | File | What it does |
 | --- | --- |
-| `.github/workflows/deploy.yml` | Pull request → typecheck, 72 unit tests, migrations, SQL schema checks, 43 integration tests, `shellcheck`, Docker build. Push to `main` → the same, then push the image to GHCR and deploy over SSH. |
+| `.github/workflows/deploy.yml` | Pull request → typecheck, unit tests, migrations, SQL schema checks, integration tests, `shellcheck`, Docker build. Push to `main` → the same, then push the image to GHCR and deploy over SSH. |
 | `docker-compose.prod.yml` | Production override: runs the published image instead of building on the host, stops publishing Postgres and Redis on any port, forces `SKIP_SEED=true`, caps container logs. |
 | `nginx/conf.d/akaz.conf` | TLS termination, security headers, three rate-limit zones (reads, writes, provider webhooks), WebSocket upgrade for match timers. |
 | `scripts/backup-postgres.sh` | Daily compressed `pg_dump -Fc`, verified with `pg_restore --list` before it is kept, 14-day retention. |
@@ -166,11 +196,14 @@ Install the backup as a cron job on the host and **copy the snapshots off it** �
 
 ### Not built yet
 
-These parts of the master guide are outside the backend core and still to do:
-
-- **Sign-in.** The API verifies access tokens but does not issue them (no OTP login or refresh tokens). For development, `npm run dev:token` prints a token, and with `DEV_LOGIN=true` the app can sign in as any seeded user through `/v1/dev/auth` (refused in production).
-- **Push notifications.** Ringer invitations are stored and served by `GET /ringer-invites/mine`; nothing is pushed through FCM yet.
+- **Push notifications.** Messages go out as SMS or email through the notifications outbox, and invitations are listed in the app, but nothing is pushed to the phone (FCM and APNs).
+- **Real SMS.** Unifonic is written but unverified against its live API and not in use (cost); email sign-in is the working route. WhatsApp templates are not set up.
+- **Real payment providers.** Tap and Checkout.com requests follow their public docs but have never run against a sandbox. Refund code for bookings and shop orders is in the same position.
+- **Venue payouts** (what the platform owes each venue is shown as earnings, but payouts are not tracked), **online payment of academy fees**, and reminders for fees due.
 - **Live match timers over WebSocket.** Sin-bin countdowns are served over HTTP with `server_time` for clock correction.
-- **Venue payouts, academy online fee payment and reminders, gear e-commerce, QR passes, IoT floodlights/turnstiles, POS sync, tournament brackets.**
-- **Flutter app:** a first version is in `mobile/` (see its README). Still to do there: OTP sign-in, split-pay with friends, GPS, push notifications, and the App Store / Play pipeline.
-- **Ringers do not pay a share.** A player who accepts an invitation is listed, not charged.
+- **QR passes, IoT floodlights and turnstiles, POS sync, tournament brackets.**
+- **Hosting.** No production host yet; the deploy job is switched off (see above).
+- **Protected token storage on phones.** The app keeps sign-in tokens in ordinary app storage for now. Before a phone release it should use the system keychain or keystore.
+- **Referee console** is English-only and football-only.
+- **Ratings** are not recalculated if a score is corrected after the match was rated, and there is no leaderboard on purpose (privacy).
+- **Rate limits** for sign-in are kept in memory, so they are per API instance. Use Redis before running several instances.
