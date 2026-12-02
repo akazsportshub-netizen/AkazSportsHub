@@ -9,6 +9,6 @@ import { TapGateway } from './tap.gateway';
 @Module({
   controllers: [DevPaymentsController],
   providers: [TapGateway, CheckoutGateway, MockGateway, PaymentGatewayRegistry, PaymentsService],
-  exports: [PaymentsService],
+  exports: [PaymentsService, PaymentGatewayRegistry],
 })
 export class PaymentsModule {}

@@ -381,9 +381,12 @@ class ApiClient {
     await _send('POST', '/shop/orders/$orderId/cancel', body: {});
   }
 
-  /// Test-mode payment. Only works while the server runs with PAYMENT_PROVIDER=mock.
-  Future<void> payOrderInTestMode(String orderId) async {
-    await _send('POST', '/dev/shop/orders/$orderId/pay', body: {});
+  /// Opens a payment for an unpaid order. Send the customer to `checkoutUrl`, or in test mode call [simulateOrderPayment].
+  Future<OrderPayment> startOrderPayment(String orderId) async => OrderPayment.fromJson(asMap(await _send('POST', '/shop/orders/$orderId/pay', body: {})));
+
+  /// Development only: plays the payment provider's part for a mock order payment.
+  Future<void> simulateOrderPayment(String paymentId, {required bool succeed}) async {
+    await _send('POST', '/dev/shop/payments/$paymentId/simulate', body: {'outcome': succeed ? 'CAPTURED' : 'FAILED'});
   }
 
   Future<List<Product>> managerProducts(String venueId) async =>

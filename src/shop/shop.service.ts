@@ -5,13 +5,13 @@ import { apiError, errorMessage } from '../common/api-error';
 import { platformFeeMinor } from '../common/money';
 import { APP_CONFIG, AppConfig } from '../config/app-config';
 import { DatabaseService, PG_UNIQUE_VIOLATION, pgErrorCode, Queryable } from '../database/database.service';
-import { PaymentsService } from '../payments/payments.service';
+import { OrderPaymentsService } from './order-payments.service';
 import { BrowseProductsDto, CreateProductDto, OrdersQueryDto, PlaceOrderDto, UpdateProductDto } from './dto/shop.dto';
-import { canMove, mergeCart, orderTotal, OrderStatus, PAYMENT_WINDOW_MINUTES, pickupCode } from './shop';
+import { mergeCart, orderTotal, OrderStatus, PAYMENT_WINDOW_MINUTES, pickupCode } from './shop';
 
 const ORDER_COLUMNS = /* sql */ `
   o.id, o.status, o.currency, o.total_minor, o.pickup_code, o.payment_expires_at, o.paid_at, o.ready_at, o.collected_at,
-  o.cancelled_at, o.cancel_reason, o.refund_needed, o.created_at, v.name AS venue_name, o.venue_id`;
+  o.cancelled_at, o.cancel_reason, o.refund_needed, o.refunded_at, o.created_at, v.name AS venue_name, o.venue_id`;
 
 const ORDER_ITEMS = /* sql */ `
   coalesce((SELECT json_agg(json_build_object('product_id', i.product_id, 'name', i.product_name,
@@ -25,15 +25,16 @@ export class ShopService implements OnApplicationBootstrap, OnApplicationShutdow
 
   constructor(
     private readonly db: DatabaseService,
-    private readonly payments: PaymentsService,
+    private readonly orderPayments: OrderPaymentsService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
   ) {}
 
-  /** Gives stock back from unpaid orders once a minute. Orders are also expired whenever they are read or placed. */
+  /** Once a minute: gives stock back from unpaid orders and sends any refunds still owed. Orders are also expired whenever they are read or placed. */
   onApplicationBootstrap(): void {
     if (!this.config.runWorkers) return;
     this.timer = setInterval(() => {
       this.expireUnpaid().catch((error: unknown) => this.logger.warn(`Expiring unpaid orders failed: ${errorMessage(error)}`));
+      this.orderPayments.sweep().catch((error: unknown) => this.logger.warn(`Order refund sweep failed: ${errorMessage(error)}`));
     }, 60_000);
     this.timer.unref();
   }
@@ -164,6 +165,17 @@ export class ShopService implements OnApplicationBootstrap, OnApplicationShutdow
 
   /** Cancels an order that is in one of `from`. A paid order is flagged so its money is returned. */
   private async cancel(orderId: string, from: OrderStatus[], reason: string) {
+    const result = await this.cancelInTx(orderId, from, reason);
+    // After the commit, and never allowed to undo the cancellation: if it fails, the sweep tries again.
+    try {
+      await this.orderPayments.refundOrder(orderId);
+    } catch (error) {
+      this.logger.error(`Refund for cancelled order ${orderId} failed: ${errorMessage(error)}`);
+    }
+    return result;
+  }
+
+  private async cancelInTx(orderId: string, from: OrderStatus[], reason: string) {
     return this.db.tx(async (q) => {
       const rows = await q.query<{ id: string }>(/* sql */ `
         UPDATE orders SET status = 'CANCELLED', cancelled_at = now(), cancel_reason = $3,
@@ -255,21 +267,16 @@ export class ShopService implements OnApplicationBootstrap, OnApplicationShutdow
     return this.cancel(orderId, ['PENDING_PAYMENT', 'PAID'], 'Cancelled by the customer');
   }
 
-  // ---- development stand-in for the payment page ----------------------------------
+  // ---- paying ----------------------------------------------------------------------
 
-  /** Marks an order paid. Only while PAYMENT_PROVIDER=mock outside production; real payment is wired in separately. */
-  async simulatePaid(orderId: string) {
-    this.payments.assertMockEnabled();
-    const [order] = await this.db.query<{ status: OrderStatus; expired: boolean }>(/* sql */ `
-      SELECT status, payment_expires_at <= now() AS expired FROM orders WHERE id = $1`, [orderId]);
-    if (!order) throw new NotFoundException(apiError('ORDER_NOT_FOUND', 'Order not found'));
-    if (!canMove(order.status, 'PAID')) throw new ConflictException(apiError('ORDER_WRONG_STATE', `This order is ${order.status.toLowerCase().replace('_', ' ')}`));
-    if (order.expired) {
-      await this.expireUnpaid();
-      throw new ConflictException(apiError('ORDER_EXPIRED', 'The payment window for this order has passed'));
-    }
-    const rows = await this.db.query(/* sql */ `UPDATE orders SET status = 'PAID', paid_at = now() WHERE id = $1 AND status = 'PENDING_PAYMENT' RETURNING id`, [orderId]);
-    if (rows.length === 0) throw new ConflictException(apiError('ORDER_WRONG_STATE', 'This order is no longer waiting for payment'));
-    return { id: orderId, status: 'PAID' };
+  /** Opens the provider's payment page for one of the caller's unpaid orders. */
+  async startPayment(orderId: string, user: AuthUser) {
+    await this.expireUnpaid();
+    return this.orderPayments.start(orderId, user);
+  }
+
+  /** Test-mode stand-in for the provider's notification. Answers 404 unless PAYMENT_PROVIDER=mock. */
+  simulatePayment(paymentId: string, outcome: 'CAPTURED' | 'FAILED') {
+    return this.orderPayments.simulate(paymentId, outcome);
   }
 }

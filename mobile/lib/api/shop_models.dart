@@ -80,6 +80,7 @@ class ShopOrder {
     required this.paymentExpiresAt,
     required this.refundNeeded,
     required this.items,
+    this.refundedAt,
     this.customerName = '',
     this.customerPhone = '',
   });
@@ -94,6 +95,7 @@ class ShopOrder {
         createdAt: asDate(json['created_at']),
         paymentExpiresAt: asDate(json['payment_expires_at']),
         refundNeeded: json['refund_needed'] == true,
+        refundedAt: asDateOrNull(json['refunded_at']),
         items: asMapList(json['items']).map(OrderItem.fromJson).toList(),
         customerName: asString(json['customer_name']),
         customerPhone: asString(json['customer_phone']),
@@ -108,6 +110,7 @@ class ShopOrder {
   final DateTime createdAt;
   final DateTime paymentExpiresAt;
   final bool refundNeeded;
+  final DateTime? refundedAt; // set once a cancelled order's payment has gone back to the customer
   final List<OrderItem> items;
   final String customerName;
   final String customerPhone;
@@ -121,4 +124,26 @@ class ShopOrder {
   bool get customerCanCancel => status == 'PENDING_PAYMENT' || status == 'PAID';
 
   int get itemCount => items.fold(0, (sum, item) => sum + item.quantity);
+}
+
+/// What `POST /shop/orders/:id/pay` returns: where to send the customer to pay.
+class OrderPayment {
+  OrderPayment({required this.paymentId, required this.provider, required this.checkoutUrl, required this.amountMinor, required this.currency});
+
+  factory OrderPayment.fromJson(Map<String, dynamic> json) => OrderPayment(
+        paymentId: asString(json['payment_id']),
+        provider: asString(json['provider']),
+        checkoutUrl: asString(json['checkout_url']),
+        amountMinor: asInt(json['amount_minor']),
+        currency: asString(json['currency']),
+      );
+
+  final String paymentId;
+  final String provider;
+  final String checkoutUrl;
+  final int amountMinor;
+  final String currency;
+
+  /// The server is in test mode: no payment page exists, the app plays the provider's part.
+  bool get isMock => provider == 'mock';
 }

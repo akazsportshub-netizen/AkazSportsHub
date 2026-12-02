@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../api/api_client.dart';
 import '../api/shop_models.dart';
@@ -229,6 +230,54 @@ class _OrderScreenState extends State<OrderScreen> {
     }
   }
 
+  Future<void> _pay(ShopOrder order) async {
+    await _run(() async {
+      final payment = await widget.api.startOrderPayment(order.id);
+      if (!mounted) return;
+      if (payment.isMock) {
+        final succeed = await _askMockOutcome(payment);
+        if (succeed == null) return;
+        await widget.api.simulateOrderPayment(payment.paymentId, succeed: succeed);
+        await _waitForPayment();
+        if (mounted) showMessage(context, context.t(succeed ? 'payment_succeeded' : 'payment_failed'));
+      } else {
+        final opened = await launchUrl(Uri.parse(payment.checkoutUrl), mode: LaunchMode.externalApplication);
+        if (!opened && mounted) showMessage(context, context.t('open_payment_failed'));
+      }
+    });
+  }
+
+  /// The API applies the payment in its own time; look a few times.
+  Future<void> _waitForPayment() async {
+    for (var attempt = 0; attempt < 6; attempt++) {
+      final order = await widget.api.myOrder(widget.orderId);
+      if (!order.awaitingPayment) return;
+      await Future<void>.delayed(const Duration(milliseconds: 700));
+    }
+  }
+
+  Future<bool?> _askMockOutcome(OrderPayment payment) => showModalBottomSheet<bool>(
+        context: context,
+        builder: (context) => SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(context.t('test_payment'), style: Theme.of(context).textTheme.titleLarge),
+                const SizedBox(height: 8),
+                Text('${formatMoney(payment.amountMinor, payment.currency)}\n\n${context.t('mock_explain')}'),
+                const SizedBox(height: 20),
+                FilledButton.icon(onPressed: () => Navigator.pop(context, true), icon: const Icon(Icons.check), label: Text(context.t('pay_succeeds'))),
+                const SizedBox(height: 8),
+                OutlinedButton.icon(onPressed: () => Navigator.pop(context, false), icon: const Icon(Icons.close), label: Text(context.t('pay_fails'))),
+              ],
+            ),
+          ),
+        ),
+      );
+
   Future<void> _cancel(ShopOrder order) async {
     final yes = await showDialog<bool>(
       context: context,
@@ -285,12 +334,12 @@ class _OrderScreenState extends State<OrderScreen> {
               if (order.awaitingPayment) ...[
                 Text(minutesLeft > 0 ? context.t('shop_pay_within', {'n': minutesLeft}) : context.t('shop_pay_expiring')),
                 const SizedBox(height: 8),
-                FilledButton(onPressed: _busy ? null : () => _run(() => widget.api.payOrderInTestMode(order.id)), child: Text(context.t('shop_pay_test'))),
-                Padding(padding: const EdgeInsets.only(top: 4), child: Text(context.t('shop_test_note'), style: theme.textTheme.bodySmall)),
+                FilledButton(onPressed: _busy ? null : () => _pay(order), child: Text(context.t('shop_pay'))),
+                Padding(padding: const EdgeInsets.only(top: 4), child: Text(context.t('shop_pay_refresh_note'), style: theme.textTheme.bodySmall)),
               ],
               if (order.status == 'COLLECTED') Text(context.t('shop_collected_note'), textAlign: TextAlign.center),
               if (order.status == 'EXPIRED') Text(context.t('shop_expired_note'), textAlign: TextAlign.center),
-              if (order.status == 'CANCELLED') Text(order.refundNeeded ? context.t('shop_refund_note') : context.t('shop_cancelled_note'), textAlign: TextAlign.center),
+              if (order.status == 'CANCELLED') Text(order.refundedAt != null ? context.t('shop_refunded_note') : (order.refundNeeded ? context.t('shop_refund_note') : context.t('shop_cancelled_note')), textAlign: TextAlign.center),
               const SizedBox(height: 24),
               if (order.customerCanCancel)
                 OutlinedButton(

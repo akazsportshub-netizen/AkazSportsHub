@@ -90,10 +90,8 @@ void main() {
     });
     await api.collectOrder('o1', '000042');
     await api.markOrderReady('o1');
-    await api.payOrderInTestMode('o1');
     expect(seen[0], 'POST /v1/manager/shop/orders/o1/collect {"code":"000042"}');
     expect(seen[1], startsWith('POST /v1/manager/shop/orders/o1/ready'));
-    expect(seen[2], startsWith('POST /v1/dev/shop/orders/o1/pay'));
   });
 
   test('a product is created and changed with only the fields sent', () async {
@@ -106,5 +104,40 @@ void main() {
     await api.updateProduct('p1', {'stock': 7});
     expect(seen[0], 'POST /v1/manager/venues/v1/shop/products {"name":"Ball","price_minor":5000,"stock":10}');
     expect(seen[1], 'PATCH /v1/manager/shop/products/p1 {"stock":7}');
+  });
+
+  test('paying an order opens a payment and reads where to send the customer', () async {
+    final api = _api((request) async {
+      expect(request.method, 'POST');
+      expect(request.url.path, '/v1/shop/orders/o1/pay');
+      return _json({'payment_id': 'pay1', 'provider': 'tap', 'checkout_url': 'https://pay.example/x', 'amount_minor': '24000', 'currency': 'QAR'});
+    });
+    final payment = await api.startOrderPayment('o1');
+    expect(payment.paymentId, 'pay1');
+    expect(payment.checkoutUrl, 'https://pay.example/x');
+    expect(payment.amountMinor, 24000);
+    expect(payment.isMock, false);
+  });
+
+  test('a test-mode payment is played out with the outcome the tester picks', () async {
+    final bodies = <String>[];
+    final api = _api((request) async {
+      bodies.add('${request.url.path} ${request.body}');
+      return _json({'outcome': 'APPLIED'});
+    });
+    await api.simulateOrderPayment('pay1', succeed: true);
+    await api.simulateOrderPayment('pay1', succeed: false);
+    expect(bodies[0], '/v1/dev/shop/payments/pay1/simulate {"outcome":"CAPTURED"}');
+    expect(bodies[1], '/v1/dev/shop/payments/pay1/simulate {"outcome":"FAILED"}');
+    expect(OrderPayment.fromJson({'payment_id': 'p', 'provider': 'mock'}).isMock, true);
+  });
+
+  test('a cancelled order shows whether its money has been returned', () {
+    final waiting = ShopOrder.fromJson(_order('CANCELLED', refund: true));
+    expect(waiting.refundNeeded, true);
+    expect(waiting.refundedAt, isNull);
+    final returned = ShopOrder.fromJson({..._order('CANCELLED'), 'refunded_at': '2026-12-02T11:00:00.000Z'});
+    expect(returned.refundNeeded, false);
+    expect(returned.refundedAt, isNotNull);
   });
 }

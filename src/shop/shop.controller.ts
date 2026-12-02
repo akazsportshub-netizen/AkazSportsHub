@@ -1,3 +1,4 @@
+import { IsIn } from 'class-validator';
 import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
 import { AuthUser } from '../auth/auth.types';
 import { CurrentUser, Public, Roles } from '../auth/decorators';
@@ -81,17 +82,28 @@ export class ShopController {
   cancel(@Param('orderId', ParseUUIDPipe) orderId: string, @CurrentUser() user: AuthUser) {
     return this.shop.cancelMine(orderId, user);
   }
+
+  /** Opens the provider's payment page for an unpaid order. */
+  @Post('orders/:orderId/pay')
+  pay(@Param('orderId', ParseUUIDPipe) orderId: string, @CurrentUser() user: AuthUser) {
+    return this.shop.startPayment(orderId, user);
+  }
 }
 
-/** Stand-in for the provider's payment page while PAYMENT_PROVIDER=mock. Answers 404 otherwise. */
+class SimulateDto {
+  @IsIn(['CAPTURED', 'FAILED'])
+  outcome!: 'CAPTURED' | 'FAILED';
+}
+
+/** Stand-in for the provider's payment page and webhook while PAYMENT_PROVIDER=mock. Answers 404 otherwise. */
 @Public()
 @Controller('dev/shop')
 export class DevShopController {
   constructor(private readonly shop: ShopService) {}
 
-  @Post('orders/:orderId/pay')
+  @Post('payments/:paymentId/simulate')
   @HttpCode(200)
-  pay(@Param('orderId', ParseUUIDPipe) orderId: string) {
-    return this.shop.simulatePaid(orderId);
+  async simulate(@Param('paymentId', ParseUUIDPipe) paymentId: string, @Body() body: SimulateDto) {
+    return { outcome: await this.shop.simulatePayment(paymentId, body.outcome) };
   }
 }

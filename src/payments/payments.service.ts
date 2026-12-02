@@ -65,7 +65,20 @@ interface FollowUps {
   release: Set<string>;
   /** Bookings that may need their ringer re-split and refunds sent. */
   settle: Set<string>;
+  /** Work for other modules, run after the commit (for example sending a refund). */
+  after: Array<() => Promise<void>>;
 }
+
+/**
+ * Lets another module claim a provider notification that matches no booking payment (the gear shop's order
+ * payments, for example). It runs inside the same transaction as the event row. Return null if the notification
+ * is not for it. Provider calls must go in `after`, which runs once the transaction has committed.
+ */
+export type ProviderEventFallback = (
+  q: Queryable,
+  event: ProviderEvent,
+  after: Array<() => Promise<void>>,
+) => Promise<ProviderEventOutcome | null>;
 
 export interface StartPaymentResult {
   attempt_id: string;
@@ -96,6 +109,7 @@ const ATTEMPT_COLUMNS = `a.id, a.share_id, a.provider, a.flow, a.status, a.amoun
 @Injectable()
 export class PaymentsService {
   private readonly logger = new Logger(PaymentsService.name);
+  private readonly fallbacks: ProviderEventFallback[] = [];
 
   constructor(
     @Inject(APP_CONFIG) private readonly config: AppConfig,
@@ -104,6 +118,11 @@ export class PaymentsService {
     private readonly locks: LockService,
     private readonly queues: QueuesService,
   ) {}
+
+  /** See {@link ProviderEventFallback}. */
+  registerFallback(handler: ProviderEventFallback): void {
+    this.fallbacks.push(handler);
+  }
 
   // ---------------------------------------------------------------------------
   // Starting a payment
@@ -227,7 +246,7 @@ export class PaymentsService {
    * redelivery is processed from scratch.
    */
   async applyProviderEvent(event: ProviderEvent): Promise<ProviderEventOutcome> {
-    const followUps: FollowUps = { capture: new Set(), release: new Set(), settle: new Set() };
+    const followUps: FollowUps = { capture: new Set(), release: new Set(), settle: new Set(), after: [] };
 
     const outcome = await this.db.tx<ProviderEventOutcome>(async (q) => {
       const inserted = await q.query<{ id: number }>(
@@ -255,6 +274,13 @@ export class PaymentsService {
     for (const bookingId of followUps.capture) await this.queues.enqueueCapture(bookingId);
     for (const bookingId of followUps.release) await this.queues.enqueueRelease(bookingId);
     for (const bookingId of followUps.settle) await this.settleRingers(bookingId);
+    for (const work of followUps.after) {
+      try {
+        await work();
+      } catch (error) {
+        this.logger.error(`Follow-up after provider notification ${event.eventKey} failed: ${errorMessage(error)}`);
+      }
+    }
 
     if (outcome === 'UNMATCHED') {
       this.logger.warn(`Unmatched ${event.provider} notification ${event.eventKey} (${event.eventType})`);
@@ -280,7 +306,13 @@ export class PaymentsService {
        LIMIT 1`,
       [event.provider, event.attemptId, event.providerPaymentId],
     );
-    if (found.length === 0) return { outcome: 'UNMATCHED', attemptId: null };
+    if (found.length === 0) {
+      for (const fallback of this.fallbacks) {
+        const claimed = await fallback(q, event, followUps.after);
+        if (claimed) return { outcome: claimed, attemptId: null };
+      }
+      return { outcome: 'UNMATCHED', attemptId: null };
+    }
 
     const rows = await this.lockRows(q, found[0].id);
     if (!rows) return { outcome: 'UNMATCHED', attemptId: null };
